@@ -50,6 +50,7 @@ jobs:
           path: |
             ALMARED-Order.apk
             ALMARED-Order-GooglePlay.aab
+          retention-days: 3
 
       - name: Publish APK as the latest release (direct download link)
         uses: softprops/action-gh-release@v2
