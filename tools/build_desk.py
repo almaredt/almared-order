@@ -83,7 +83,7 @@ app = rep(app, "    const {html,d}=buildHtml();\n",
   "    const {html,d}=await buildHtml();\n")
 app = rep(app, "function saved(d,where){\n", "function saved(d,where){\n  if(APP_MODE){toast('فایل HTML ساخته شد ← '+where);return}\n")
 app = rep(app, "function replaceOrder(newS,msg){\n",
-  "function replaceOrder(newS,msg){\n  if(APP_MODE){if(!isBlankOrder(S)){libSaveNow();curId=newId()}setCur();S=newS;dirty=true;renderAll();touch();toast(msg);return}\n")
+  "function replaceOrder(newS,msg){\n  if(APP_MODE){if(!isBlankOrder(S)){libSaveNow();curId=newId();curDir=null;curFile=null;folderNeedsOk=false;folderUI()}setCur();S=newS;dirty=true;renderAll();touch();toast(msg);return}\n")
 app = rep(app, "$('bNew').onclick=()=>{\n",
   "$('bNew').onclick=()=>{\n  if(APP_MODE){const b=blank();b.rate=S.rate;b.markup=S.markup;b.commPct=S.commPct;b.profit=S.profit;"
   "replaceOrder(b,'اوردر جدید ساخته شد');showTab('tabOrder');return}\n")
@@ -92,6 +92,9 @@ app = rep(app, "    const n=normalize(data);\n",
 app = rep(app, "else renderTr();setStatus()}", "else if(curTab==='tabLib')renderLib();else renderTr();setStatus()}")
 app = rep(app, "else if(curTab==='tabCost')calcCost();else calcTr();setStatus()}",
                "else if(curTab==='tabCost')calcCost();else if(curTab!=='tabLib')calcTr();setStatus()}")
+app = rep(app, "function download(blob,name){",
+  "function download(blob,name){if(APP_MODE&&curDir){saveIntoFolder(blob,name);return}download0(blob,name)}\nfunction download0(blob,name){")
+app = rep(app, "pdf.save(baseName()+'.pdf');", "download(pdf.output('blob'),baseName()+'.pdf');")
 app = rep(app, "idbDraftGet(LSK).then(cached=>{", "if(!APP_MODE)idbDraftGet(LSK).then(cached=>{")
 
 DESK = r'''
@@ -113,11 +116,104 @@ const libPut=rec=>libTx('readwrite',st=>st.put(rec)).catch(()=>false);
 const libDel=id=>libTx('readwrite',st=>st.delete(id)).catch(()=>false);
 function libSaveNow(showToast){
   clearTimeout(saveT);if(!curId)return Promise.resolve(false);
-  const seq=editSeq,now=Date.now(),rec={id:curId,updated:now,data:JSON.parse(JSON.stringify({...S,savedAt:now}))};
+  const seq=editSeq,now=Date.now(),rec={id:curId,updated:now,data:JSON.parse(JSON.stringify({...S,savedAt:now})),dir:curDir||null,file:curFile||null};
   return libPut(rec).then(ok=>{
-    if(ok){if(seq===editSeq){dirty=false;S.savedAt=now}setStatus();if(showToast)toast('ذخیره شد ✓');if(curTab==='tabLib')renderLib()}
+    if(ok){if(seq===editSeq){dirty=false;S.savedAt=now}setStatus();if(curDir)queueFolder(rec);if(showToast)toast('ذخیره شد ✓');if(curTab==='tabLib')renderLib()}
     else toast('ذخیره نشد! حافظهٔ برنامه پر است — از «پشتیبان همهٔ اوردرها» استفاده کنید');
     return ok});
+}
+/* ---------- every order in its own folder (Chrome/Edge: File System Access) ---------- */
+let curDir=null,curFile=null,folderT=null,folderChain=Promise.resolve(),folderNeedsOk=false;
+const pendingFolder={};
+const HAS_FS=!!window.showDirectoryPicker;
+const htmlNameFor=d=>{const m=d.meta||{};return(m.invNo?'ORDER_'+String(m.invNo).replace(/[^\w\-]+/g,'_'):((m.title||'ORDER').trim().replace(/[^\w\-]+/g,'_')||'ORDER'))+'.html'};
+async function dirOk(h,ask){try{const o={mode:'readwrite'};if((await h.queryPermission(o))==='granted')return true;return ask?(await h.requestPermission(o))==='granted':false}catch(e){return false}}
+async function writeIn(h,name,data){const fh=await h.getFileHandle(name,{create:true});const w=await fh.createWritable();await w.write(data);await w.close()}
+function queueFolder(rec){pendingFolder[rec.id]={dir:rec.dir,file:rec.file,data:rec.data};clearTimeout(folderT);folderT=setTimeout(flushFolders,1200)}
+function flushFolders(ask){clearTimeout(folderT);folderChain=folderChain.then(()=>doFlush(ask)).catch(e=>{console.warn(e);toast('نوشتن در پوشه ممکن نشد: '+(e&&e.message||e))});return folderChain}
+async function doFlush(ask){
+  const act=ask||(navigator.userActivation&&navigator.userActivation.isActive);
+  for(const id of Object.keys(pendingFolder)){
+    const p=pendingFolder[id];
+    if(!(await dirOk(p.dir,act))){folderNeedsOk=true;continue}
+    let file=p.file;
+    if(!file){file=htmlNameFor(p.data);
+      const all=await libAll(),r=all.find(x=>x.id===id);if(r){r.file=file;await libPut(r)}
+      if(id===curId)curFile=file}
+    const {html}=await standaloneFor(p.data);
+    await writeIn(p.dir,file,html);
+    await writeIn(p.dir,file.replace(/\.html?$/i,'')+'.json',JSON.stringify(p.data));
+    delete pendingFolder[id];
+  }
+  folderNeedsOk=Object.keys(pendingFolder).length>0;folderUI();
+}
+function folderUI(){
+  const b=$('bFolder');if(!b)return;
+  if(!curDir){b.textContent='📁 ذخیره در پوشه…';b.title='این اوردر را به یک پوشه وصل کنید؛ هر تغییر خودکار در آن پوشه هم ذخیره می‌شود';b.classList.remove('pri');return}
+  b.textContent='📁 '+curDir.name+(folderNeedsOk?' — اجازه بدهید':' ✓');
+  b.title=folderNeedsOk?'برای ذخیره در پوشه کلیک کنید و اجازه بدهید':'هر تغییر در پوشهٔ «'+curDir.name+'» ذخیره می‌شود ('+(curFile||'')+' + JSON)';
+  b.classList.toggle('pri',folderNeedsOk);
+}
+async function checkFolderPerm(){folderNeedsOk=!!curDir&&!(await dirOk(curDir,false));folderUI()}
+async function findOrderFile(h){
+  let best=null;
+  for await(const [name,e] of h.entries()){
+    if(e.kind!=='file')continue;const ln=name.toLowerCase();
+    if(!/\.(html?|json)$/.test(ln)||/^orders_backup/.test(ln))continue;
+    let data=null;const f=await e.getFile();
+    try{
+      if(ln.endsWith('.json'))data=JSON.parse(await f.text());
+      else{const m=(await f.text()).match(/<script id="orderData" type="application\/json">([\s\S]*?)<\/script>/);
+        if(!m||!m[1].trim()||m[1].trim()==='/*DATA*/')continue;data=JSON.parse(m[1])}
+      data=normalize(data);
+    }catch(err){continue}
+    const score=(ln.endsWith('.json')?0:1)*1e15+f.lastModified;
+    if(!best||score>best.score)best={name:ln.endsWith('.json')?name.replace(/\.json$/i,'.html'):name,data,score};
+  }
+  return best;
+}
+async function linkedTo(h){for(const r of await libAll()){try{if(r.dir&&await r.dir.isSameEntry(h))return r}catch(e){}}return null}
+async function openFolder(){
+  let h;try{h=await window.showDirectoryPicker({id:'order-folder',mode:'readwrite'})}catch(e){return}
+  if(dirty)await libSaveNow();
+  const known=await linkedTo(h);if(known){await openOrder(known.id);toast('اوردر پوشهٔ «'+h.name+'» باز شد');return}
+  const f=await findOrderFile(h);
+  const data=f?f.data:blank();if(!f&&/^\d+$/.test(h.name))data.meta.invNo=h.name;
+  if(isBlankOrder(S)&&!curDir)await libDel(curId);
+  const id=newId();await libPut({id,updated:Date.now(),data,dir:h,file:f?f.name:null});
+  await openOrder(id);
+  toast(f?'«'+f.name+'» از پوشهٔ '+h.name+' باز شد':'پوشهٔ '+h.name+' خالی بود — اوردر جدید در آن ساخته شد');
+  if(!f){curFile=null;await libSaveNow()}
+}
+async function importAllFolders(){
+  let parent;try{parent=await window.showDirectoryPicker({id:'orders-root',mode:'readwrite'})}catch(e){return}
+  toast('در حال خواندن پوشه‌ها…');let n=0,skip=0;
+  for await(const [name,e] of parent.entries()){
+    if(e.kind!=='directory')continue;
+    if(await linkedTo(e)){skip++;continue}
+    const f=await findOrderFile(e);if(!f)continue;
+    await libPut({id:newId(),updated:Date.now(),data:f.data,dir:e,file:f.name});n++;
+  }
+  if(n&&isBlankOrder(S)&&!curDir){await libDel(curId);const first=(await libAll()).sort((a,b)=>b.updated-a.updated)[0];if(first){curId=first.id;curDir=first.dir;curFile=first.file;S=normalize(first.data);setCur();dirty=false;checkFolderPerm()}}
+  toast(n+' اوردر از پوشه‌ها وارد شد'+(skip?' ('+skip+' پوشه از قبل بود)':''));showTab('tabLib');
+}
+async function saveIntoFolder(blob,name){
+  const d=curDir;
+  try{if(!(await dirOk(d,true)))throw new Error('no permission');await writeIn(d,name,blob);setTimeout(()=>toast('ذخیره شد در پوشهٔ '+d.name+' ← '+name),60)}
+  catch(e){console.warn(e);download0(blob,name)}
+}
+async function chooseFolderForCurrent(){
+  if(curDir){
+    if(folderNeedsOk){if(await dirOk(curDir,true)){await flushFolders(true);toast('ذخیره شد در پوشهٔ '+curDir.name)}return}
+    if(!confirm('این اوردر در پوشهٔ «'+curDir.name+'» ذخیره می‌شود.\nپوشه را عوض کنید؟'))return;
+  }
+  let h;try{h=await window.showDirectoryPicker({id:'order-folder',mode:'readwrite'})}catch(e){return}
+  const other=await linkedTo(h);
+  if(other&&other.id!==curId){alert('این پوشه مال اوردر دیگری است. از «📂 باز کردن پوشه» استفاده کنید یا پوشهٔ دیگری بسازید.');return}
+  const f=await findOrderFile(h);
+  if(f&&!confirm('در این پوشه اوردر «'+f.name+'» هست.\nاوردر فعلی روی آن ذخیره شود؟'))return;
+  curDir=h;curFile=f?f.name:null;await libSaveNow();await flushFolders(true);
+  toast('از این به بعد هر تغییر در پوشهٔ «'+h.name+'» ذخیره می‌شود');
 }
 document.addEventListener('visibilitychange',()=>{if(APP_MODE&&document.hidden&&dirty)libSaveNow()});
 window.addEventListener('pagehide',()=>{if(APP_MODE&&dirty)libSaveNow()});
@@ -130,9 +226,9 @@ function orderSummary(d){
 }
 async function renderLib(){
   const all=(await libAll()).sort((a,b)=>b.updated-a.updated),tb=$('libRows');if(!tb)return;
-  if(!all.length){tb.innerHTML='<tr><td colspan="9" class="empty">هنوز اوردری نیست</td></tr>';return}
+  if(!all.length){tb.innerHTML='<tr><td colspan="10" class="empty">هنوز اوردری نیست</td></tr>';return}
   tb.innerHTML=all.map((r,i)=>{const m=(r.data&&r.data.meta)||{},s=orderSummary(r.data||{});
-    return `<tr data-id="${esc(r.id)}" class="${r.id===curId?'cur':''}"><td class="l">${r.id===curId?'●':i+1}</td><td class="l">${esc(m.title||'')}</td><td class="l">${esc(m.invNo||'')}</td>`+
+    return `<tr data-id="${esc(r.id)}" class="${r.id===curId?'cur':''}"><td class="l">${r.id===curId?'●':i+1}</td><td class="l">${r.dir?'📁 '+esc(r.dir.name):'<span style="color:#b9a99c">—</span>'}</td><td class="l">${esc(m.title||'')}</td><td class="l">${esc(m.invNo||'')}</td>`+
       `<td class="l">${esc(m.buyer||'')}</td><td class="l">${esc(m.date||'')}</td><td>${s.items}</td><td class="b">${fmt0(s.final)} ${esc(m.cur||'')}</td>`+
       `<td class="l">${new Date(r.updated).toLocaleString()}</td><td class="act"><button data-a="open">باز کردن</button><button data-a="copy">کپی</button><button data-a="del" class="del">حذف</button></td></tr>`}).join('');
 }
@@ -140,10 +236,12 @@ async function openOrder(id){
   if(dirty)await libSaveNow();
   const rec=(await libAll()).find(r=>r.id===id);if(!rec)return;
   try{S=normalize(rec.data)}catch(e){toast('این اوردر خوانده نشد');return}
-  curId=id;setCur();dirty=false;showTab('tabOrder');
+  curId=id;curDir=rec.dir||null;curFile=rec.file||null;setCur();dirty=false;showTab('tabOrder');checkFolderPerm();
 }
 async function libImportBackup(data){
-  let n=0;for(const r of data.orders){if(r&&r.id&&r.data){try{normalize(r.data);await libPut({id:r.id,updated:r.updated||Date.now(),data:r.data});n++}catch(e){}}}
+  const have=await libAll();
+  let n=0;for(const r of data.orders){if(r&&r.id&&r.data){try{normalize(r.data);const old=have.find(x=>x.id===r.id);
+    await libPut({id:r.id,updated:r.updated||Date.now(),data:r.data,dir:old?old.dir:null,file:old?old.file:null});n++}catch(e){}}}
   toast(n+' اوردر از پشتیبان برگردانده شد');showTab('tabLib');
 }
 function importFileIntoApp(f){const dt=new DataTransfer();dt.items.add(f);$('fOpen').files=dt.files;$('fOpen').dispatchEvent(new Event('change'))}
@@ -153,18 +251,18 @@ async function deskInit(){
   tab.textContent='📁 همهٔ اوردرها';tab.onclick=()=>showTab('tabLib');document.querySelector('.tabs').prepend(tab);
   const sec=document.createElement('section');sec.className='panel';sec.id='tabLib';
   sec.innerHTML=`<div class="wrap"><div class="paper wide">
-    <div class="libbar"><button class="pri" id="lbNew">📄 اوردر جدید</button><button id="lbOpen">📂 باز کردن فایل</button><span class="grow"></span><button id="lbBackup">⬇ پشتیبان همهٔ اوردرها</button></div>
-    <div style="overflow-x:auto"><table class="ct lib"><thead><tr><th class="l">#</th><th class="l">Title</th><th class="l">Invoice No</th><th class="l">Buyer</th><th class="l">Date</th><th>Items</th><th>Total</th><th class="l">Last change</th><th></th></tr></thead><tbody id="libRows"></tbody></table></div>
-    <div class="hint"><b>همهٔ اوردرها داخل همین برنامه ذخیره می‌شوند</b> و هر تغییر خودکار ذخیره می‌شود. <b>فایل‌های قدیمی</b> (HTML، JSON یا Excel) را با «📂 باز کردن فایل» وارد کنید. هر چند وقت یک بار «⬇ پشتیبان همهٔ اوردرها» بگیرید و همان فایل را با «باز کردن فایل» برگردانید.</div>
+    <div class="libbar"><button class="pri" id="lbNew">📄 اوردر جدید</button><button id="lbOpenDir" class="fs">📂 باز کردن پوشه</button><button id="lbImportDirs" class="fs">🗂 وارد کردن همهٔ پوشه‌ها</button><button id="lbOpen">📄 باز کردن فایل</button><span class="grow"></span><button id="lbBackup">⬇ پشتیبان همهٔ اوردرها</button></div>
+    <div style="overflow-x:auto"><table class="ct lib"><thead><tr><th class="l">#</th><th class="l">Folder</th><th class="l">Title</th><th class="l">Invoice No</th><th class="l">Buyer</th><th class="l">Date</th><th>Items</th><th>Total</th><th class="l">Last change</th><th></th></tr></thead><tbody id="libRows"></tbody></table></div>
+    <div class="hint"><b>هر اوردر در پوشهٔ خودش:</b> با «📂 باز کردن پوشه» پوشهٔ یک اوردر (مثلاً 125) را باز کنید، یا با «🗂 وارد کردن همهٔ پوشه‌ها» پوشهٔ اصلی را بدهید تا همهٔ پوشه‌های داخلش (123، 124، 125 …) یک‌جا وارد شوند. از آن به بعد هر تغییر خودکار در همان پوشه ذخیره می‌شود (فایل HTML + پشتیبان JSON) و PDF و Excel هم همان‌جا ذخیره می‌شوند. برای اوردر جدید: «📄 اوردر جدید» و بعد دکمهٔ «📁 ذخیره در پوشه…» بالای صفحه (در همان پنجره می‌توانید پوشهٔ جدید بسازید).</div>
   </div></div>`;
   document.querySelector('#tabOrder').before(sec);
   $('libRows').addEventListener('click',async e=>{
     const tr=e.target.closest('tr[data-id]');if(!tr)return;const id=tr.dataset.id,a=e.target.dataset&&e.target.dataset.a;
     if(a==='del'){const all=await libAll(),rec=all.find(r=>r.id===id),m=(rec&&rec.data.meta)||{};
-      if(!confirm('اوردر «'+((m.title||'')+' '+(m.invNo||'')).trim()+'» برای همیشه حذف شود؟'))return;
-      await libDel(id);
+      if(!confirm('اوردر «'+((m.title||'')+' '+(m.invNo||'')).trim()+'» از برنامه حذف شود؟'+(rec&&rec.dir?'\n(فایل‌های داخل پوشهٔ '+rec.dir.name+' پاک نمی‌شوند)':'')))return;
+      await libDel(id);delete pendingFolder[id];
       if(id===curId){const rest=all.filter(r=>r.id!==id).sort((a,b)=>b.updated-a.updated);
-        if(rest.length){curId=rest[0].id;S=normalize(rest[0].data)}else{curId=newId();S=blank();await libSaveNow()}setCur();dirty=false}
+        if(rest.length){curId=rest[0].id;S=normalize(rest[0].data);curDir=rest[0].dir||null;curFile=rest[0].file||null}else{curId=newId();S=blank();curDir=null;curFile=null;await libSaveNow()}setCur();dirty=false;checkFolderPerm()}
       toast('حذف شد');renderAll();return}
     if(a==='copy'){const rec=(await libAll()).find(r=>r.id===id);if(!rec)return;const c=JSON.parse(JSON.stringify(rec.data));
       c.meta=c.meta||{};c.meta.invNo=c.meta.invNo?c.meta.invNo+'-copy':'';c.meta.date=todayStr();
@@ -173,14 +271,22 @@ async function deskInit(){
   });
   $('lbNew').onclick=()=>$('bNew').click();
   $('lbOpen').onclick=()=>$('bOpen').click();
-  $('lbBackup').onclick=async()=>{if(dirty)await libSaveNow();const all=await libAll();
-    download(new Blob([JSON.stringify({app:'almared-order-desk',v:1,exported:Date.now(),orders:all})],{type:'application/json'}),'ORDERS_BACKUP_'+todayStr().replace(/\//g,'-')+'.json');
-    toast(all.length+' اوردر در فایل پشتیبان ذخیره شد')};
+  $('lbOpenDir').onclick=openFolder;
+  $('lbImportDirs').onclick=importAllFolders;
+  if(!HAS_FS)sec.querySelectorAll('.fs').forEach(b=>b.hidden=true);
+  $('lbBackup').onclick=async()=>{if(dirty)await libSaveNow();const all=(await libAll()).map(({dir,...r})=>({...r,folder:dir?dir.name:''}));
+    const blob=new Blob([JSON.stringify({app:'almared-order-desk',v:1,exported:Date.now(),orders:all})],{type:'application/json'}),name='ORDERS_BACKUP_'+todayStr().replace(/\//g,'-')+'.json';
+    // you choose where the backup goes (e.g. your main orders folder) — not Downloads
+    if(window.showSaveFilePicker){try{const h=await window.showSaveFilePicker({id:'orders-root',suggestedName:name,types:[{description:'Backup JSON',accept:{'application/json':['.json']}}]});
+      const w=await h.createWritable();await w.write(blob);await w.close();toast(all.length+' اوردر در «'+h.name+'» ذخیره شد');return}catch(e){if(e&&e.name==='AbortError')return}}
+    download0(blob,name);toast(all.length+' اوردر در فایل پشتیبان ذخیره شد')};
   // toolbar: Save = save now, Save-as = HTML file to send, Install
   $('bSaveAs').textContent='📤 فایل HTML';$('bSaveAs').title='یک فایل HTML از این اوردر بسازید (برای ارسال؛ بدون برنامه هم باز می‌شود)';
   const ib=document.createElement('button');ib.className='btn';ib.id='bInstall';ib.textContent='⬇ نصب برنامه';ib.hidden=!installEvt;
   ib.onclick=async()=>{if(!installEvt)return;installEvt.prompt();try{await installEvt.userChoice}catch(e){}installEvt=null;ib.hidden=true};
   $('bSave').after(ib);
+  const fb=document.createElement('button');fb.className='btn';fb.id='bFolder';fb.onclick=chooseFolderForCurrent;fb.hidden=!HAS_FS;
+  $('bSave').after(fb);
   const h=document.querySelector('#tabOrder .hint');
   if(h)h.innerHTML=h.innerHTML.replace(/<b>ذخیره:<\/b>[\s\S]*?= ذخیره\./,'<b>ذخیره:</b> خودکار — هر تغییر همان لحظه داخل برنامه ذخیره می‌شود. برای فرستادن: «📤 فایل HTML»، PDF یا Excel.');
   $('banner').style.display='none';
@@ -189,22 +295,24 @@ async function deskInit(){
   const all=(await libAll()).sort((a,b)=>b.updated-a.updated);
   let last=null;try{last=localStorage.getItem(CUR_KEY)}catch(e){}
   const rec=all.find(r=>r.id===last)||all[0];
-  if(rec){curId=rec.id;try{S=normalize(rec.data)}catch(e){S=blank()}}else{curId=newId();S=blank();await libSaveNow()}
-  setCur();dirty=false;renderAll();
+  if(rec){curId=rec.id;curDir=rec.dir||null;curFile=rec.file||null;try{S=normalize(rec.data)}catch(e){S=blank()}}else{curId=newId();S=blank();await libSaveNow()}
+  setCur();dirty=false;renderAll();checkFolderPerm();
   // files opened with the app (Windows "Open with")
   if('launchQueue' in window)launchQueue.setConsumer(async p=>{for(const fh of (p.files||[])){try{importFileIntoApp(await fh.getFile())}catch(e){}}});
 }
-async function buildStandalone(){
+const libText={};
+function buildStandalone(){return standaloneFor(S)}
+async function standaloneFor(data){
   // a self-contained copy of the classic tool with this order inside (works offline on any PC)
-  const d={...S,v:2,savedAt:Date.now()};
+  const d={...data,v:2,savedAt:Date.now()},m0=d.meta||{};
   const json=JSON.stringify(d).replace(/</g,'\\u003c').split(String.fromCharCode(0x2028)).join('\\u2028').split(String.fromCharCode(0x2029)).join('\\u2029');
   let html=PRISTINE;
   for(const m of [...html.matchAll(/<script src="(lib\/[^"]+)"><\/script>/g)]){
-    const t=await (await fetch(m[1])).text();html=html.replace(m[0],()=>'<script>'+t+'<\/script>');
+    const t=libText[m[1]]||(libText[m[1]]=await (await fetch(m[1])).text());html=html.replace(m[0],()=>'<script>'+t+'<\/script>');
   }
   html=html.replace(/<link rel="(manifest|icon|apple-touch-icon)"[^>]*>\n?/g,'').replace(/<script id="pwaBoot">[\s\S]*?<\/script>\n?/,'');
   html=html.replace(/(<script id="orderData" type="application\/json">)[\s\S]*?(<\/script>)/,(m,a,b)=>a+json+b);
-  html=html.replace(/<title>[\s\S]*?<\/title>/,()=>'<title>'+esc((S.meta.title||'ORDER')+(S.meta.invNo?' '+S.meta.invNo:''))+'</title>');
+  html=html.replace(/<title>[\s\S]*?<\/title>/,()=>'<title>'+esc((m0.title||'ORDER')+(m0.invNo?' '+m0.invNo:''))+'</title>');
   return{html,d};
 }
 '''
@@ -221,6 +329,15 @@ NEW = {
  '⬇ نصب برنامه': ('⬇ Install App', '⬇ تثبيت التطبيق'),
  '📂 باز کردن فایل': ('📂 Open File', '📂 فتح ملف'),
  '⬇ پشتیبان همهٔ اوردرها': ('⬇ Back Up All Orders', '⬇ نسخ احتياطي لكل الطلبات'),
+ '📂 باز کردن پوشه': ('📂 Open Folder', '📂 فتح مجلد'),
+ '🗂 وارد کردن همهٔ پوشه‌ها': ('🗂 Import All Folders', '🗂 استيراد كل المجلدات'),
+ '📄 باز کردن فایل': ('📄 Open File', '📄 فتح ملف'),
+ '📁 ذخیره در پوشه…': ('📁 Save to Folder…', '📁 حفظ في مجلد…'),
+ ' — اجازه بدهید': (' — allow access', ' — اسمح بالوصول'),
+ 'هر اوردر در پوشهٔ خودش:': ('Each order in its own folder:', 'كل طلب في مجلده:'),
+ ' با «📂 باز کردن پوشه» پوشهٔ یک اوردر (مثلاً 125) را باز کنید، یا با «🗂 وارد کردن همهٔ پوشه‌ها» پوشهٔ اصلی را بدهید تا همهٔ پوشه‌های داخلش (123، 124، 125 …) یک‌جا وارد شوند. از آن به بعد هر تغییر خودکار در همان پوشه ذخیره می‌شود (فایل HTML + پشتیبان JSON) و PDF و Excel هم همان‌جا ذخیره می‌شوند. برای اوردر جدید: «📄 اوردر جدید» و بعد دکمهٔ «📁 ذخیره در پوشه…» بالای صفحه (در همان پنجره می‌توانید پوشهٔ جدید بسازید).':
+   (' open one order folder (e.g. 125) with “📂 Open Folder”, or pick your main folder with “🗂 Import All Folders” to bring in every order folder inside it (123, 124, 125 …). From then on every change is saved automatically in that folder (HTML file + JSON backup), and PDF and Excel are saved there too. New order: “📄 New Order”, then “📁 Save to Folder…” at the top (you can create a new folder in that window).',
+    ' افتح مجلد طلب (مثلاً 125) عبر «📂 فتح مجلد»، أو اختر المجلد الرئيسي عبر «🗂 استيراد كل المجلدات» لإدخال كل مجلدات الطلبات بداخله. بعدها يُحفظ كل تغيير تلقائياً في نفس المجلد (ملف HTML + نسخة JSON)، وكذلك PDF وExcel. لطلب جديد: «📄 طلب جديد» ثم «📁 حفظ في مجلد…» في الأعلى.'),
  'باز کردن': ('Open', 'فتح'), 'کپی': ('Copy', 'نسخ'), 'حذف': ('Delete', 'حذف'),
  'هنوز اوردری نیست': ('No orders yet', 'لا توجد طلبات بعد'),
  'اوردر جدید ساخته شد': ('New order created', 'تم إنشاء طلب جديد'),

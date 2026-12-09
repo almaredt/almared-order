@@ -1,5 +1,5 @@
 // Offline cache for the order app. Bump VERSION when files change.
-const VERSION = 'desk-v2';
+const VERSION = 'desk-v3';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'icons/maskable-512.png', 'lib/exceljs.min.js', 'lib/html2canvas.min.js', 'lib/jspdf.umd.min.js'];
 self.addEventListener('install', e => {
