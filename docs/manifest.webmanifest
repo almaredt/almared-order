@@ -1,0 +1,28 @@
+{
+  "id": "./",
+  "name": "ALMARED اوردر و هزینه",
+  "short_name": "اوردر و هزینه",
+  "description": "Order list, costing & profit and payment transfers — works offline, saves automatically.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ece6e1",
+  "theme_color": "#1f1b18",
+  "lang": "fa",
+  "dir": "rtl",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "text/html": [".html", ".htm"],
+        "application/json": [".json"],
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"]
+      }
+    }
+  ]
+}

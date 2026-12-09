@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
+    paths-ignore: [ 'docs/**', 'tools/**' ]   # the desktop web app does not need an APK build
   workflow_dispatch:
 
 permissions:
